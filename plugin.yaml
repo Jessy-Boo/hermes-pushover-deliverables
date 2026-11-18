@@ -1,0 +1,84 @@
+name: hermes-pushover-deliverables
+label: Pushover Deliverables
+kind: platform
+version: 1.0.0
+manifest_version: 1
+author: Jessy-Boo
+license: MIT
+homepage: https://github.com/Jessy-Boo/hermes-pushover-deliverables
+tags: [pushover, notifications, delivery, cron, attachments]
+description: >
+  Pushover deliverables for Hermes Agent (send-only). Registers four
+  severity-tiered cron delivery platforms — pushover-quiet, pushover-normal,
+  pushover-high and pushover-critical (emergency: repeats until acknowledged)
+  — and a pushover_send_file agent tool that delivers finished images and
+  reports as real Pushover attachments (png/jpeg/gif, 5.0 MB limit).
+  Outbound-only: Pushover has no inbound chat surface, so the plugin never
+  receives messages. Independent implementation; not affiliated with
+  Pushover LLC.
+requires_hermes: ">=0.21"
+requires_env:
+  - name: PUSHOVER_USER_KEY
+    description: "Pushover user key (30 characters, shown on the Pushover dashboard front page)"
+    prompt: "Pushover user key"
+    password: true
+  - name: PUSHOVER_APP_TOKEN
+    description: "Pushover application API token (register an application at pushover.net/apps)"
+    prompt: "Pushover application token"
+    password: true
+optional_env:
+  - name: PUSHOVER_QUIET_HOME_CHANNEL
+    description: "Home target for pushover-quiet cron delivery (default: quiet)"
+    password: false
+  - name: PUSHOVER_NORMAL_HOME_CHANNEL
+    description: "Home target for pushover-normal cron delivery (default: normal)"
+    password: false
+  - name: PUSHOVER_HIGH_HOME_CHANNEL
+    description: "Home target for pushover-high cron delivery (default: high)"
+    password: false
+  - name: PUSHOVER_CRITICAL_HOME_CHANNEL
+    description: "Home target for pushover-critical cron delivery (default: critical)"
+    password: false
+provides_tools:
+  - pushover_send_file
+config_schema:
+  send_timeout_seconds:
+    type: int
+    default: 30
+    label: "Send timeout (seconds)"
+    description: "HTTP timeout for Pushover API requests made by the pushover_send_file tool."
+  critical_retry_seconds:
+    type: int
+    default: 60
+    label: "Emergency retry interval (seconds)"
+    description: "How often a priority-2 (emergency) push repeats until acknowledged or expired. Pushover allows 30-10800."
+  critical_expire_seconds:
+    type: int
+    default: 3600
+    label: "Emergency expiry (seconds)"
+    description: "How long a priority-2 (emergency) push keeps repeating before giving up. Pushover allows up to 10800."
+  default_device:
+    type: str
+    default: ""
+    label: "Default device"
+    description: "Restrict deliveries to one named Pushover device; empty sends to all devices."
+  sound_quiet:
+    type: str
+    default: ""
+    label: "Quiet sound override"
+    description: "Sound for pushover-quiet deliveries; empty keeps the built-in silent default."
+  sound_normal:
+    type: str
+    default: ""
+    label: "Normal sound override"
+    description: "Sound for pushover-normal deliveries; empty uses the account's default normal sound."
+  sound_high:
+    type: str
+    default: ""
+    label: "High sound override"
+    description: "Sound for pushover-high deliveries; empty uses the account's default high-priority sound."
+  sound_critical:
+    type: str
+    default: ""
+    label: "Critical sound override"
+    description: "Sound for pushover-critical deliveries; empty keeps the built-in siren."
