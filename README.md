@@ -81,6 +81,17 @@ gateway:
 
 Priorities are not configurable — the fixed per-severity mapping is the point of the four-platform design.
 
+## Developing
+
+Maintainability gate (unit tests + the same validation catalog CI runs) — this must pass before any code commit counts:
+
+```shell
+./scripts/check.sh
+```
+
+Tests are stdlib `unittest` (no pytest dependency); they run with the Hermes venv against the Hermes checkout on `PYTHONPATH`. `HERMES_CHECKOUT` overrides the checkout location. Media-kit production notes live outside this repository — see `assets/` for the published bytes only.
+
+
 ## What this plugin does on your machine
 
 - **Network:** sends HTTPS POST requests to `https://api.pushover.net/1/messages.json` only, carrying your app token, user key, message text and, when the `pushover_send_file` tool is used, the image bytes of the file you point it at. No other network calls, no telemetry.
