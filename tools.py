@@ -189,17 +189,19 @@ def send_file(args: dict, **_kw) -> str:
                 files={"attachment": (path.name, path.read_bytes(), mime)},
             )
     except Exception as exc:
-        logger.error("[pushover_send_file] request failed: %s", exc)
-        return _fail(f"pushover request failed: {exc}")
+        logger.error("[pushover_send_file] request failed: %s", type(exc).__name__)
+        return _fail(f"pushover request failed ({type(exc).__name__})")
 
-    if resp.status_code >= 300:
-        return _fail(f"pushover HTTP {resp.status_code}: {resp.text[:200]}")
+    if resp.status_code != 200:
+        return _fail(f"pushover HTTP {resp.status_code}")
     try:
         body = resp.json()
     except ValueError:
-        body = {}
+        body = None
+    if not isinstance(body, dict) or body.get("status") != 1:
+        return _fail("pushover returned an invalid or unsuccessful response")
     result: dict[str, Any] = {
-        "ok": body.get("status") == 1,
+        "ok": True,
         "request_id": str(body.get("request") or ""),
         "bytes_sent": path.stat().st_size,
         "mime": mime,

@@ -44,7 +44,7 @@ hermes cron add --name nightly-report --schedule "0 7 * * *" --deliver pushover-
 
 Each variant's home target defaults to itself; override per variant via the `PUSHOVER_<SEVERITY>_HOME_CHANNEL` environment variables.
 
-**Emergency pushes repeat.** A `pushover-critical` delivery repeats every `critical_retry_seconds` until `critical_expire_seconds` elapses or it is acknowledged in the Pushover app. Deleting the cron job does not stop the repeats — acknowledge in the app, or cancel remotely with the receipt id from the delivery journal:
+**Emergency pushes repeat.** A `pushover-critical` delivery repeats every `critical_retry_seconds` until `critical_expire_seconds` elapses or it is acknowledged in the Pushover app. Deleting the cron job does not stop the repeats. Acknowledge in the app, or cancel remotely using the receipt. Standalone sends return the receipt and gateway sends include it in `SendResult.raw_response`; some callers, including the current cron scheduler and Kanban notifier, discard these results. Both paths also log the receipt at INFO level. Log retention and level must permit recovery:
 
 ```
 POST https://api.pushover.net/1/receipts/<receipt>/cancel.json
