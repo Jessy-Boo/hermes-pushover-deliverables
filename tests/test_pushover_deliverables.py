@@ -110,6 +110,102 @@ class SeverityFieldTests(unittest.TestCase):
         self.assertEqual(adapter._resolve_severity("high", ""), "high")
 
 
+class GatewaySendTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gateway_send_uses_scoped_credentials_and_platform_config(self):
+        config = adapter.PlatformConfig()
+        config.extra = {"sound": "bike"}
+        with mock.patch.object(adapter, "Platform", lambda value: value):
+            instance = adapter.PushoverAdapter(config, "normal")
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"status": 1, "request": "request-123"}
+        instance._client = mock.Mock()
+        instance._client.post = mock.AsyncMock(return_value=response)
+        with mock.patch.object(adapter, "_creds", return_value=("test-user", "test-token")), \
+             mock.patch.object(adapter, "load_settings", return_value=BLANK_SETTINGS):
+            result = await instance.send("normal", "test notification")
+        self.assertTrue(result.success)
+        fields = instance._client.post.call_args.kwargs["data"]
+        self.assertEqual(fields["user"], "test-user")
+        self.assertEqual(fields["token"], "test-token")
+        self.assertEqual(fields["sound"], "bike")
+        self.assertEqual(fields["message"], "test notification")
+
+
+class GatewayFailureTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        with mock.patch.object(adapter, "Platform", lambda value: value):
+            self.instance = adapter.PushoverAdapter(adapter.PlatformConfig(), "normal")
+        self.instance._client = mock.Mock()
+        self.instance._client.post = mock.AsyncMock()
+        self.cred = mock.patch.object(adapter, "_creds", return_value=("synthetic-user", "synthetic-token"))
+        self.settings = mock.patch.object(adapter, "load_settings", return_value=BLANK_SETTINGS)
+        self.cred.start(); self.settings.start()
+        self.addCleanup(self.cred.stop); self.addCleanup(self.settings.stop)
+
+    async def test_non_success_and_invalid_json_are_failures(self):
+        for status, payload in [(200, {"status": 0}), (200, None), (302, {}), (500, {})]:
+            with self.subTest(status=status, payload=payload):
+                resp = mock.Mock(status_code=status, text="synthetic response")
+                if payload is None:
+                    resp.json.side_effect = ValueError("invalid JSON")
+                else:
+                    resp.json.return_value = payload
+                self.instance._client.post.return_value = resp
+                result = await self.instance.send("normal", "test")
+                self.assertFalse(result.success)
+
+    async def test_emergency_receipt_is_returned(self):
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = {"status": 1, "request": "req-1", "receipt": "receipt-1"}
+        self.instance._client.post.return_value = resp
+        result = await self.instance.send("critical", "test")
+        self.assertTrue(result.success)
+        self.assertEqual(result.raw_response["receipt"], "receipt-1")
+
+    async def test_error_response_and_exception_do_not_expose_credentials(self):
+        resp = mock.Mock(status_code=400, text="synthetic-token synthetic-user")
+        self.instance._client.post.return_value = resp
+        with self.assertLogs(adapter.logger, level="WARNING") as captured:
+            result = await self.instance.send("normal", "test")
+        for value in (result.error, str(captured.output)):
+            self.assertNotIn("synthetic-token", value)
+            self.assertNotIn("synthetic-user", value)
+        self.instance._client.post.side_effect = RuntimeError("synthetic-token synthetic-user")
+        with self.assertLogs(adapter.logger, level="ERROR") as captured:
+            result = await self.instance.send("normal", "test")
+        for value in (result.error, str(captured.output)):
+            self.assertNotIn("synthetic-token", value)
+            self.assertNotIn("synthetic-user", value)
+
+    async def test_missing_credentials_fail_without_post(self):
+        with mock.patch.object(adapter, "_creds", return_value=("", "")):
+            result = await self.instance.send("normal", "test")
+        self.assertFalse(result.success)
+        self.instance._client.post.assert_not_called()
+
+
+class StandaloneFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_critical_receipt_is_logged_for_cron_caller(self):
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = {"status": 1, "receipt": "receipt-test"}
+        with mock.patch.object(adapter, "_creds_configured", return_value=True), \
+             mock.patch.object(adapter, "_creds", return_value=("synthetic-user", "synthetic-token")), \
+             mock.patch.object(adapter, "_post", new=mock.AsyncMock(return_value=resp)), \
+             self.assertLogs(adapter.logger, level="INFO") as captured:
+            result = await adapter._standalone_send(adapter.PlatformConfig(), "critical", "test")
+        self.assertEqual(result["receipt"], "receipt-test")
+        self.assertIn("receipt-test", str(captured.output))
+
+    async def test_invalid_and_rejected_response_fail(self):
+        for payload in ({"status": 0}, None):
+            resp = mock.Mock(status_code=200, text="synthetic error")
+            if payload is None: resp.json.side_effect = ValueError("invalid JSON")
+            else: resp.json.return_value = payload
+            with self.subTest(payload=payload), mock.patch.object(adapter, "_creds_configured", return_value=True), mock.patch.object(adapter, "_post", new=mock.AsyncMock(return_value=resp)):
+                result = await adapter._standalone_send(adapter.PlatformConfig(), "normal", "test")
+            self.assertNotEqual(result.get("success"), True)
+
+
 class AttachmentValidationTests(unittest.TestCase):
     def test_validate_attachment_accepts_png(self):
         target = pathlib.Path(self.enterContext(_tempdir())) / "art.png"
@@ -137,6 +233,30 @@ class AttachmentValidationTests(unittest.TestCase):
 
 
 class SendFileHandlerTests(unittest.TestCase):
+    def test_send_file_scrubs_error_and_handles_bad_response(self):
+        target = pathlib.Path(self.enterContext(_tempdir())) / "art.png"
+        target.write_bytes(PNG_MAGIC)
+        args = {"file_path": str(target), "message": "test"}
+        secrets = {"PUSHOVER_USER_KEY": "synthetic-user", "PUSHOVER_APP_TOKEN": "synthetic-token"}
+        client = mock.MagicMock()
+        with mock.patch.object(tools, "get_secret", side_effect=lambda k, default="": secrets[k]), \
+             mock.patch.object(tools, "load_settings", return_value=BLANK_SETTINGS), \
+             mock.patch.object(tools.httpx, "Client") as factory:
+            factory.return_value.__enter__.return_value = client
+            for status, body in [(400, {}), (200, []), (200, {"status": 0}), (302, {})]:
+                with self.subTest(status=status, body=body):
+                    client.post.return_value = mock.Mock(status_code=status, text="synthetic-token synthetic-user")
+                    client.post.return_value.json.return_value = body
+                    result = json.loads(tools.send_file(args))
+                    self.assertFalse(result["ok"])
+                    self.assertNotIn("synthetic-token", str(result))
+                    self.assertNotIn("synthetic-user", str(result))
+            client.post.side_effect = RuntimeError("synthetic-token synthetic-user")
+            with self.assertLogs(tools.logger, level="ERROR") as captured:
+                result = json.loads(tools.send_file(args))
+            self.assertNotIn("synthetic-token", str(result) + str(captured.output))
+            self.assertNotIn("synthetic-user", str(result) + str(captured.output))
+
     def test_send_file_requires_message(self):
         target = pathlib.Path(self.enterContext(_tempdir())) / "art.png"
         target.write_bytes(PNG_MAGIC)

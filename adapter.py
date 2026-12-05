@@ -192,7 +192,7 @@ class PushoverAdapter(BasePlatformAdapter):
         if not self._client:
             return SendResult(success=False, error="HTTP client not initialized")
         severity = _resolve_severity(self._severity, chat_id)
-        extra = getattr(self._config, "extra", None)
+        extra = getattr(self.config, "extra", None)
         title = (metadata or {}).get("title")
         if len(content) > MAX_MESSAGE_LENGTH:
             logger.warning(
@@ -202,34 +202,36 @@ class PushoverAdapter(BasePlatformAdapter):
                 MAX_MESSAGE_LENGTH,
             )
         try:
+            user, token = _creds()
+            if not user or not token:
+                return SendResult(success=False, error="Pushover credentials not configured")
             resp = await self._client.post(
                 API_URL,
-                data=_severity_fields(severity, content, title, extra),
+                data={"token": token, "user": user, **_severity_fields(severity, content, title, extra)},
             )
-            if resp.status_code < 300:
+            if resp.status_code == 200:
                 try:
                     body = resp.json()
                 except ValueError:
-                    body = {}
-                if severity == "critical" and body.get("receipt"):
-                    logger.info(
-                        "[pushover-critical] receipt %s — cancel with "
-                        "POST /1/receipts/%s/cancel.json if the page is no longer needed",
-                        body["receipt"],
-                        body["receipt"],
-                    )
-                return SendResult(success=True, message_id=str(body.get("request") or ""))
-            detail = resp.text[:200]
-            logger.warning(
-                "[pushover-%s] send failed HTTP %d: %s",
-                self._severity,
-                resp.status_code,
-                detail,
-            )
-            return SendResult(success=False, error=f"HTTP {resp.status_code}: {detail}")
+                    body = None
+                if isinstance(body, dict) and body.get("status") == 1:
+                    receipt = body.get("receipt") if severity == "critical" else None
+                    if isinstance(receipt, str) and receipt:
+                        # The Kanban notifier discards raw_response; retain a way
+                        # to cancel an emergency push from the gateway log.
+                        safe_receipt = receipt.replace(token, "[redacted]").replace(user, "[redacted]")
+                        logger.info("[pushover-critical] emergency receipt: %s", safe_receipt)
+                    else:
+                        receipt = None
+                    safe_response = {"receipt": receipt} if receipt else None
+                    return SendResult(success=True, message_id=str(body.get("request") or ""), raw_response=safe_response)
+                logger.warning("[pushover-%s] invalid or unsuccessful API response", self._severity)
+                return SendResult(success=False, error="Pushover returned an invalid or unsuccessful response")
+            logger.warning("[pushover-%s] send failed HTTP %d", self._severity, resp.status_code)
+            return SendResult(success=False, error=f"Pushover HTTP {resp.status_code}")
         except Exception as exc:
-            logger.error("[pushover-%s] send error: %s", self._severity, exc)
-            return SendResult(success=False, error=str(exc))
+            logger.error("[pushover-%s] send error: %s", self._severity, type(exc).__name__)
+            return SendResult(success=False, error=f"Pushover send failed ({type(exc).__name__})")
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id or self._severity, "type": "dm"}
@@ -262,22 +264,30 @@ async def _standalone_send(
     try:
         resp = await _post(API_URL, _severity_fields(severity, message, extra=extra))
     except Exception as exc:
-        return send_error(f"pushover standalone send failed: {exc}")
-    if resp.status_code >= 300:
-        return send_error(f"pushover HTTP {resp.status_code}: {resp.text[:200]}")
+        return send_error(f"pushover standalone send failed ({type(exc).__name__})")
+    if resp.status_code != 200:
+        return send_error(f"pushover HTTP {resp.status_code}")
     try:
         body = resp.json()
     except ValueError:
-        body = {}
+        body = None
+    if not isinstance(body, dict) or body.get("status") != 1:
+        return send_error("pushover returned an invalid or unsuccessful response")
     result: dict[str, Any] = {
         "success": True,
         "platform": f"pushover-{severity}",
         "chat_id": severity,
     }
-    if severity == "critical" and body.get("receipt"):
-        # The caller (cron runner journal) can only cancel the repeating
-        # emergency push if it sees this id.
-        result["receipt"] = body["receipt"]
+    if severity == "critical" and isinstance(body.get("receipt"), str) and body["receipt"]:
+        receipt = body["receipt"]
+        user, token = _creds()
+        safe_receipt = receipt
+        for secret in (token, user):
+            if secret:
+                safe_receipt = safe_receipt.replace(secret, "[redacted]")
+        # Current cron callers may discard the returned result.
+        logger.info("[pushover-critical] standalone emergency receipt: %s", safe_receipt)
+        result["receipt"] = receipt
     return result
 
 
